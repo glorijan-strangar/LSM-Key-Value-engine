@@ -55,9 +55,9 @@ type Fragment struct {
 var (
 	endianness = binary.LittleEndian
 
-	ErrCorruptedFragment = errors.New("[WAL]: Encountered corrupted fragament. CRC doesn't match.")
-	ErrInvalidFragment   = errors.New("[WAL]: Invalid fragment layout or unkown value spotted.")
-	ErrInvalidAppend     = errors.New("[WAL]: Invalid append input or buffer state.")
+	ErrCorruptedFragment = errors.New("[WAL]: Encountered corrupted fragment. CRC doesn't match")
+	ErrInvalidFragment   = errors.New("[WAL]: Invalid fragment layout or unknown value spotted")
+	ErrInvalidAppend     = errors.New("[WAL]: Invalid append input or buffer state")
 )
 
 // Append encodes rec with a trailing canary and appends its WAL fragment or
