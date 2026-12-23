@@ -10,7 +10,7 @@ A course project to build a persistent key-value storage engine in Go. The desig
 2. [Quick start](#quick-start)
 3. [Project layout](#project-layout)
 4. [Architecture](#architecture)
-5. [Record and WAL format](#record-and-wal-format)
+5. [Record format](#record-format)
 6. [Components](#components)
 7. [On-disk layout](#on-disk-layout)
 8. [Configuration](#configuration)
@@ -47,7 +47,7 @@ The console executable and its command line options are planned. See [Testing](#
 
 ## Project layout
 
-The tree includes planned packages and directories alongside the current source.
+This README is the same on every branch, so the tree covers all of them, including planned packages. [Status](#status) shows which branch each component is on.
 
 ```
 LSM-Key-Value-engine/
@@ -60,8 +60,9 @@ LSM-Key-Value-engine/
 │   ├── lru/                     # generic LRU cache (used by block cache and read cache)
 │   ├── blockmanager/            # block read/write by (path, block number) + block cache
 │   ├── wal/                     # segmented write-ahead log, recovery
-│   │   ├── sync_linux.go        #   fdatasync (build tag: linux)
-│   │   └── sync_other.go        #   Sync() fallback for other platforms
+│   │   └── syncing/             # Fdatasync(file), one source file per platform
+│   │       ├── sync_linux.go    #   fdatasync (not written yet)
+│   │       └── sync_windows.go  #   NtFlushBuffersFileEx
 │   ├── memtable/                # Memtable operations and storage selection
 │   │   └── structures/          # Storage interface and skip_list.go
 │   ├── bloom/                   # Bloom filter
@@ -95,10 +96,11 @@ flowchart TD
     sstable --> blockmanager
     wal --> blockmanager
     blockmanager --> lru
+    blockmanager --> syncing["wal/syncing"]
     wal --> record
     sstable --> record
     memtable --> record
-    memtable --> structures
+    memtable --> structures["memtable/structures"]
     memtable --> enums
     engine --> configs
 ```
@@ -145,7 +147,7 @@ flowchart LR
 3. SSTables, newest to oldest. For each one: Bloom filter, then Summary range (min/max key), then Index, then Data. A tombstone means "not found".
 4. A value found on disk is put into the read cache. `PUT` and `DELETE` update or invalidate the cached entry so the cache never serves stale data.
 
-## Record and WAL format
+## Record format
 
 The same logical record is intended for the WAL and SSTable Data. `(*Record).Serialize()` encodes a record and the package function `record.Deserialize(buf)` decodes it.
 
@@ -175,7 +177,7 @@ See [Write-ahead log](#write-ahead-log-wal) for the WAL fragment layout.
 
 ### Block manager and block cache
 
-All reads and writes of files go through the block manager, never directly through `os.File`.
+All reads and writes of files go through the block manager, never directly through `os.File`. The configuration file is the one exception, because the block size is not known until it has been read.
 
 - The disk is divided into fixed-size blocks (4 KB, 8 KB or 16 KB, set in the config).
 - Read: `(path, blockNumber)`. The block cache is checked first, and only on a miss is the block read from disk and added to the cache.
@@ -183,14 +185,20 @@ All reads and writes of files go through the block manager, never directly throu
 - The block cache uses LRU eviction and its size is configurable.
 - A reader/writer wrapper on top of the block manager lets higher layers treat a file as a byte stream, since a record can cross block boundaries.
 
+**Current state.** Only writing works:
+
+- `NewBlockManager(blockSizeKb, blockCacheSizeKb)` converts the KB settings once, to a block size in bytes and a cache capacity in whole blocks ($4096 / 4 = 1024$ with the defaults).
+- `WriteBlock(path, blockNumber, data)` accepts exactly one block and rejects any other size. It creates the file if needed, writes at byte offset $\text{blockNumber} \cdot \text{blockSize}$, and syncs the file before returning. One file is kept open at a time.
+- `ReadBlock` is a stub. The block cache, its LRU eviction and the byte-stream wrapper are not implemented.
+
 ### Write-ahead log (WAL)
 
-The WAL package is absent from the current memtable branch. The format below documents the design.
-
 - Append-only, split into segments of a fixed size given in blocks.
-- A record larger than the free space in the current block is fragmented across blocks. Padding is applied where a block cannot be filled.
+- A record larger than the free space in the current block is fragmented across blocks. Padding is applied where a block cannot be filled. If the segment runs out of blocks, the record continues in the next segment.
 - Each record ends with a trailing canary field.
-- Content is flushed to disk with `fdatasync` (`syscall.Fdatasync` on Linux, `File.Sync()` elsewhere, selected by build tags).
+- `Append` writes and syncs the current block before it returns, even when the block is only partly full. Later records rewrite that block with more data added.
+- After a restart, writing continues from the next free block of the last segment, or in a new segment if the last one is full.
+- Content is flushed to disk with `fdatasync` on Linux and `NtFlushBuffersFileEx` on Windows (data-only flag, called through `golang.org/x/sys/windows`). The file name suffix selects the platform.
 
 Each WAL fragment has a 15-byte header followed by its payload:
 
@@ -216,13 +224,28 @@ All numeric fields are little-endian. A FULL fragment contains one complete seri
 - On startup the WAL is replayed in order to rebuild the memtable(s).
 - A segment is deleted only after all of its data is persisted in an SSTable.
 
+**Current state.** `Append` and `DecodeFragment` are implemented, including fragmentation, padding, the canary and moving to the next segment. Not implemented yet:
+
+- reading the log back and replaying it at startup, which needs `ReadBlock`
+- restoring the log number, which currently starts again from 1 after a restart
+- deleting old segments
+- the Linux sync function. Until it is written, the `blockmanager` and `wal` packages do not compile on Linux. There is no fallback for other platforms either
+
 ### Memtable
 
-`NewMemtable` takes an `enums.StorageKind` and a size limit. `SkipList` is the implemented backend. The enum also declares `HashMap` and `BTree` for future backends. Backend selection is currently passed to the constructor in code.
+- A common interface: add/update, logical delete (tombstone), find, and sorted iteration for flush.
+- Implementations: **hash map** and **skip list**, selected in the config. The hash map sorts keys at flush time. The skip list is already ordered.
+- The size limit is configured as a number of elements or as memory in KB.
+- `N` instances can be kept in memory: `N-1` read-only and one read-write. A flush happens when all `N` are full.
 
-The `structures.Storage` interface exposes `Get`, `Put`, `Delete`, and `Size`. The skip list stores values at the bottom level and supports physical removal. At the memtable layer, `Delete` instead upserts a serialized tombstone with an empty value and a Unix microsecond timestamp. `Get` returns the stored bytes. `Freeze` makes the memtable reject subsequent `Put` and `Delete` calls.
+**Current state.** The skip list and the basic memtable operations work:
 
-The skip list's size accounting and the memtable's capacity policy are still in progress. Sorted iteration, SSTable flushing, and rotation across `N` memtables are planned. The skip list keeps keys in order, and the planned hash map backend will sort its keys for a flush.
+- `NewMemtable(storageKind, maxSizeKb)` selects the backend and converts the limit to bytes once. The backend is chosen in code, not in the config. `enums.StorageKind` also lists `HashMap` and `BTree`, but only `SkipList` has an implementation.
+- `structures.Storage` is the interface for backends: `Get`, `Put`, `Delete` and `Size`. `Size` is the total length of the stored keys and values in bytes.
+- `Put` is rejected once the stored size has passed the limit. After `Freeze`, both `Put` and `Delete` are rejected.
+- `Delete(key, timestamp)` is logical: it stores a serialized tombstone record under the key. `Put` stores the bytes it is given, and `Get` returns the stored bytes without checking for a tombstone.
+
+Not implemented yet: the other backends, sorted iteration, flushing to an SSTable (`Flush` is a stub), the limit by element count, and rotation across `N` memtables. There are no memtable tests yet.
 
 ### SSTable
 
@@ -303,6 +326,8 @@ The `L0` in the name reserves the level for the future LSM tree, so files will n
 
 The loader reports file read and JSON decoding errors. Range validation, backend selection from JSON, and a memtable limit by element count are pending.
 
+`block_size_kb` must be 4, 8 or 16. Every other setting must be at least 1, and the block cache must hold at least one block. Once validation is added, an invalid value will stop the program with a clear message. The data directory and the Bloom filter false-positive rate $p$ still need settings of their own.
+
 ## Console menu
 
 Planned menu:
@@ -324,9 +349,14 @@ go vet ./...
 go test ./...
 ```
 
-The existing record tests cover the binary layout, round trips, empty values, tombstones, and malformed or truncated input. Planned coverage for the remaining components includes:
+The existing tests cover:
 
-- WAL: many records over several segments, fragmented records, a damaged tail, replay after a restart
+- record: the binary layout, round trips, empty values, tombstones, and malformed or truncated input
+- WAL: fragmented records, block and segment boundaries, 4, 8 and 16 KB blocks, continuing after a restart, failed writes, and invalid or corrupted fragments
+
+Planned coverage for the remaining components includes:
+
+- WAL: a damaged tail, replay after a restart
 - block manager: cache hit on the second read, cache update on write
 - SSTable: lookup through Summary, Index and Data, missing keys, tombstones
 - engine: `PUT`, restart, `GET`, including after a flush
@@ -392,11 +422,19 @@ We use GitHub Issues to track bugs, plan upcoming features, and discuss design d
 
 ## Status
 
+Components are developed on feature branches and merged into `main` when ready. The checklist describes each component on the branch where it is newest:
+
+| Component | Newest version |
+|---|---|
+| Config, record | `main` |
+| Block manager, WAL | `feature/block_manager` |
+| Memtable | `feature/memtable` |
+
 **Grade 6**
-- [ ] Config (2.1)
+- [ ] Config (2.1) — loading and defaults work; validation and some settings are missing
 - [x] Record
-- [ ] Block manager and block cache (1.6)
-- [ ] WAL (1.1)
+- [ ] Block manager and block cache (1.6) — block writes work; block reads and the cache are missing
+- [ ] WAL (1.1) — appending works; reading, replay and segment deletion are missing
 - [ ] Memtable, hash map (1.2)
 - [ ] SSTable: Data, Filter, Index, Summary (1.3, without 1.3.5)
 - [ ] Engine write path and read path, console menu
@@ -404,19 +442,19 @@ We use GitHub Issues to track bugs, plan upcoming features, and discuss design d
 **Grade 7**
 - [ ] Merkle tree metadata and validation (1.3.5)
 - [ ] LRU read cache (1.5)
-- [ ] Skip list memtable (1.2[DZ1]) — basic storage and memtable operations are in place
+- [ ] Skip list memtable (1.2[DZ1]) — storage and basic operations work; sorted iteration, flushing and selection in the config are missing
 - [ ] Configurable Summary sparsity (1.3[DZ1])
 
 **Grade 8**
 - [ ] Token bucket (2.2)
-- [ ] WAL with block-sized segments, fragmentation, padding, canary, `fdatasync` (1.1[DZ1])
+- [ ] WAL with block-sized segments, fragmentation, padding, canary, `fdatasync` (1.1[DZ1]) — writing works on Windows; the Linux `fdatasync` is missing
 - [ ] `N` memtables (1.2[DZ2])
 
 ## Open design decisions
 
 These follow the course material and should be confirmed:
 
-- Whether a fragmented record may cross a segment boundary.
+- Exact WAL fragment header and the canary value.
 - Whether SSTable components stay as separate files (current choice) or become one file.
 - Hash function for the Merkle tree.
 - With `N` memtables, whether all of them are flushed together into one SSTable (current choice) or one at a time.
