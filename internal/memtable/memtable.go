@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"time"
 )
 
 type Memtable struct {
@@ -84,7 +83,7 @@ func (m *Memtable) Get(key string) ([]byte, error) {
 	return val, nil
 }
 
-func (m *Memtable) Delete(key string) error {
+func (m *Memtable) Delete(key string, timestamp uint64) error {
 	if m.ReadOnly {
 		return fmt.Errorf("%w", ErrReadOnlyTable)
 	}
@@ -93,7 +92,7 @@ func (m *Memtable) Delete(key string) error {
 	deadRecord := record.Record{
 		Key:       key,
 		Value:     nil,
-		Timestamp: uint64(time.Now().UnixMicro()),
+		Timestamp: timestamp,
 		Tombstone: 1,
 	}
 

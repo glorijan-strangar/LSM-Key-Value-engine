@@ -1,7 +1,6 @@
 package structures
 
 import (
-	"errors"
 	"fmt"
 	"math/rand"
 )
@@ -32,10 +31,6 @@ type SkipList struct {
 	currHeight uint8
 	size       uint64 // bytes stored: sum of key + value lengths over every entry
 }
-
-var (
-	ErrKeyNotFound = errors.New("[SKIP_LIST]: Key not found in list")
-)
 
 func NewSkipList() *SkipList {
 	return &SkipList{
