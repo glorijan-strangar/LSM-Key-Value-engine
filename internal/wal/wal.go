@@ -1,12 +1,14 @@
 package wal
 
 import (
+	"LSM-Key-Value-engine/internal/blockmanager"
 	"LSM-Key-Value-engine/internal/record"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"os"
+	"path/filepath"
 )
 
 const (
@@ -34,12 +36,13 @@ type WAL struct {
 	blockSize           uint32 // from config
 	segmentSizeInBlocks uint16 // from config
 
-	segments    []string // list of all WAL segments we have, just file names
-	csn         uint64   // current segment number
-	currSegFile *os.File // pointer to the current file, we keep it open until its filled
+	segments []string // list of all WAL segments we have, just file names
+	csn      uint64   // current segment number
 
-	blockBuf []byte
-	blockOff uint32 // tells us how full the block is
+	blockBossman *blockmanager.BlockManager
+	cbn          uint64 // current block number
+	blockBuf     []byte
+	blockOff     uint32 // tells us how full the block is
 
 	lsn uint64
 	lwm uint64 // index which tells us until where we can delete WAL
@@ -55,10 +58,38 @@ type Fragment struct {
 var (
 	endianness = binary.LittleEndian
 
+	ErrCreatingFile = errors.New("[WAL]: Could not create WAL file")
+
 	ErrCorruptedFragment = errors.New("[WAL]: Encountered corrupted fragment. CRC doesn't match")
 	ErrInvalidFragment   = errors.New("[WAL]: Invalid fragment layout or unknown value spotted")
 	ErrInvalidAppend     = errors.New("[WAL]: Invalid append input or buffer state")
+	ErrWritingBlock      = errors.New("[WAL]: Could not write block")
 )
+
+func getFilePath(dir string, csn uint64) string {
+	return filepath.Join(dir, fmt.Sprintf("wal_%06d.log", csn))
+}
+
+func NewWal(dir string, blockSize uint32, segmentSizeInBlocks uint16, blockBossman *blockmanager.BlockManager) (*WAL, error) {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, fmt.Errorf("%w: dir = %s", err, dir)
+	}
+
+	return &WAL{
+		dir:                 dir,
+		blockSize:           blockSize,
+		segmentSizeInBlocks: segmentSizeInBlocks,
+
+		blockBossman: blockBossman,
+		cbn:          0,
+		blockBuf:     make([]byte, blockSize),
+		blockOff:     0,
+
+		csn: 1, // current segment number
+		lsn: 0,
+		lwm: 0,
+	}, nil
+}
 
 // Append encodes rec with a trailing canary and appends its WAL fragment or
 // fragments to the current in-memory block buffer. It returns an error if the
@@ -93,10 +124,22 @@ func (w *WAL) Append(rec *record.Record) error {
 		blockRemainingSpace := w.blockSize - w.blockOff
 
 		if blockRemainingSpace <= FragHeaderSize { // no space for anything, add padding
-			// TODO: here we would call the syncing of this block
+			blockWritePath := getFilePath(w.dir, w.csn)
+			err := w.blockBossman.WriteBlock(blockWritePath, uint32(w.cbn), w.blockBuf)
+			if err != nil {
+				// TODO: if a block write failed, stop the application,
+				// TODO: and we will  have to restart the app and start recovery
+				return fmt.Errorf("%w: block write failed with %v", ErrWritingBlock, err)
+			}
 
 			w.blockOff = 0
 			clear(w.blockBuf)
+
+			w.cbn++
+			if w.cbn >= uint64(w.segmentSizeInBlocks) {
+				w.csn++
+				w.cbn = 0
+			}
 			continue
 		}
 
@@ -135,6 +178,15 @@ func (w *WAL) Append(rec *record.Record) error {
 
 		remainingPayload = remainingPayload[writeSize:]
 		first = false
+	}
+
+	// if there is anything remaining of the payload, we have to write that down too
+	writeBlockPath := getFilePath(w.dir, w.csn)
+	err := w.blockBossman.WriteBlock(writeBlockPath, uint32(w.cbn), w.blockBuf)
+	if err != nil {
+		// TODO: if a block write failed, stop the application,
+		// TODO: and we will  have to restart the app and start recovery
+		return fmt.Errorf("%w: block write failed with %v", ErrWritingBlock, err)
 	}
 
 	w.lsn++ // increase log sequence number as we've finished writing
