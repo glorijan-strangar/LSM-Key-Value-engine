@@ -1,6 +1,6 @@
 # kvengine
 
-A persistent key-value storage engine written in Go. Data is written through a write-ahead log into an in-memory memtable, flushed to immutable sorted files on disk (SSTables), and read back through a layered read path with caching and Bloom filters. The engine is used through an interactive console menu.
+A course project to build a persistent key-value storage engine in Go. The design uses a write-ahead log, in-memory memtables, and immutable sorted files on disk (SSTables), with reads served through memtables, a cache, and SSTables. The console entry point is currently a stub.
 
 > Course project (Advanced Algorithms and Data Structures, 2026/2027). Current scope: everything required for grade 8. Compaction and the LSM tree are out of scope for now (see [Roadmap](#roadmap)).
 
@@ -22,6 +22,8 @@ A persistent key-value storage engine written in Go. Data is written through a w
 
 ## Features
 
+These are the planned engine features. See [Status](#status) for implementation progress.
+
 - `PUT(key, value)`, `GET(key)`, `DELETE(key)` backed by a real write path and read path
 - Segmented, block-based write-ahead log with CRC checks, fragmentation of large records, padding, trailing canary and `fdatasync`
 - Memtable with pluggable implementation (hash map or skip list), optionally split into `N` instances
@@ -34,34 +36,35 @@ A persistent key-value storage engine written in Go. Data is written through a w
 
 ## Quick start
 
-Requirements: Go 1.22 or newer.
+The Go version is declared in `go.mod` (currently 1.27).
 
 ```bash
-git clone https://github.com/<your-team>/kvengine.git
-cd kvengine
-
-go build -o kvengine ./cmd/kvengine
-./kvengine -config configs/config.json
+git clone https://github.com/glorijan-strangar/LSM-Key-Value-engine.git
+cd LSM-Key-Value-engine
 ```
 
-If the config file or any single setting is missing, defaults from the code are used. Runtime data is written to `data/` (ignored by git).
+The console executable and its command line options are planned. See [Testing](#testing) for the repository's test commands.
 
 ## Project layout
 
+This README is the same on every branch, so the tree covers all of them, including planned packages. [Status](#status) shows which branch each component is on.
+
 ```
-kvengine/
+LSM-Key-Value-engine/
 ├── cmd/
 │   └── kvengine/
-│       └── main.go              # entry point: load config, build engine, start menu
+│       └── main.go              # console entry point (stub)
 ├── internal/
-│   ├── config/                  # JSON loading, validation, default values
-│   ├── record/                  # Record type + binary (de)serialization + CRC
+│   ├── enums/                   # StorageKind for selecting a memtable backend
+│   ├── record/                  # Record type and binary serialization
 │   ├── lru/                     # generic LRU cache (used by block cache and read cache)
 │   ├── blockmanager/            # block read/write by (path, block number) + block cache
 │   ├── wal/                     # segmented write-ahead log, recovery
-│   │   ├── sync_linux.go        #   fdatasync (build tag: linux)
-│   │   └── sync_other.go        #   Sync() fallback for other platforms
-│   ├── memtable/                # Memtable interface + hashmap.go + skiplist.go
+│   │   └── syncing/             # Fdatasync(file), one source file per platform
+│   │       ├── sync_linux.go    #   fdatasync (not written yet)
+│   │       └── sync_windows.go  #   NtFlushBuffersFileEx
+│   ├── memtable/                # Memtable operations and storage selection
+│   │   └── structures/          # Storage interface and skip_list.go
 │   ├── bloom/                   # Bloom filter
 │   ├── merkle/                  # Merkle tree build + validation
 │   ├── sstable/                 # writer, reader, data, index, summary, filter, metadata
@@ -69,7 +72,9 @@ kvengine/
 │   ├── engine/                  # orchestrates write path and read path
 │   └── cli/                     # interactive console menu
 ├── configs/
-│   └── config.json              # example configuration
+│   ├── config.go                # JSON loading
+│   ├── defaults.go              # default values
+│   └── config.json              # configuration file placeholder
 ├── docs/                        # diagrams, design notes
 ├── data/                        # runtime data (gitignored)
 ├── go.mod
@@ -91,15 +96,20 @@ flowchart TD
     sstable --> blockmanager
     wal --> blockmanager
     blockmanager --> lru
+    blockmanager --> syncing["wal/syncing"]
     wal --> record
     sstable --> record
     memtable --> record
-    engine --> config
+    memtable --> structures["memtable/structures"]
+    memtable --> enums
+    engine --> configs
 ```
 
 `internal/` keeps everything private to the module. `cmd/` stays thin. `engine` knows nothing about the console, so it can be tested without it.
 
 ## Architecture
+
+These diagrams describe the intended engine once its components are connected.
 
 ### Write path
 
@@ -139,7 +149,7 @@ flowchart LR
 
 ## Record format
 
-The same logical record is used in the WAL and in SSTable Data.
+The same logical record is intended for the WAL and SSTable Data. `(*Record).Serialize()` encodes a record and the package function `record.Deserialize(buf)` decodes it.
 
 ```
 +----------------+----------------+--------------+-----------------+-----+-------+
@@ -153,18 +163,21 @@ The same logical record is used in the WAL and in SSTable Data.
 | Tombstone | 8 | 1 B | `0` = live record, `1` = deleted. A deleted record has Value Size `0` and no value bytes |
 | Key Size | 9 | 8 B | Length of Key in bytes (`uint64`) |
 | Value Size | 17 | 8 B | Length of Value in bytes (`uint64`) |
-| Key | 25 | Key Size | Key as UTF-8 bytes |
+| Key | 25 | Key Size | Raw bytes of the Go string |
 | Value | 25 + Key Size | Value Size | Raw bytes. The console accepts values as strings and converts them to bytes |
 
 - All numeric fields are **little-endian**.
 - The fixed header is $8 + 1 + 8 + 8 = 25$ bytes.
+- CRC checks belong to the WAL fragment layer. The record layout has no CRC field.
 - Serialization uses only `encoding/binary`. No serialization libraries are used.
+
+See [Write-ahead log](#write-ahead-log-wal) for the WAL fragment layout.
 
 ## Components
 
 ### Block manager and block cache
 
-All reads and writes of files go through the block manager, never directly through `os.File`.
+All reads and writes of files go through the block manager, never directly through `os.File`. The configuration file is the one exception, because the block size is not known until it has been read.
 
 - The disk is divided into fixed-size blocks (4 KB, 8 KB or 16 KB, set in the config).
 - Read: `(path, blockNumber)`. The block cache is checked first, and only on a miss is the block read from disk and added to the cache.
@@ -172,12 +185,21 @@ All reads and writes of files go through the block manager, never directly throu
 - The block cache uses LRU eviction and its size is configurable.
 - A reader/writer wrapper on top of the block manager lets higher layers treat a file as a byte stream, since a record can cross block boundaries.
 
+**Current state.** Only writing works:
+
+- `NewBlockManager(blockSizeKb, blockCacheSizeKb)` converts the KB settings once, to a block size in bytes and a cache capacity in whole blocks ($4096 / 4 = 1024$ with the defaults).
+- `WriteBlock(path, blockNumber, data)` accepts exactly one block and rejects any other size. It creates the file if needed, writes at byte offset $\text{blockNumber} \cdot \text{blockSize}$, and syncs the file before returning. One file is kept open at a time.
+- `ReadBlock` is a stub. The block cache, its LRU eviction and the byte-stream wrapper are not implemented.
+
 ### Write-ahead log (WAL)
 
 - Append-only, split into segments of a fixed size given in blocks.
-- A record larger than the free space in the current block is fragmented across blocks. Padding is applied where a block cannot be filled.
+- A record larger than the free space in the current block is fragmented across blocks. Padding is applied where a block cannot be filled. If the segment runs out of blocks, the record continues in the next segment.
 - Each record ends with a trailing canary field.
-- Content is flushed to disk with `fdatasync` (`syscall.Fdatasync` on Linux, `File.Sync()` elsewhere, selected by build tags).
+- `Append` writes and syncs the current block before it returns, even when the block is only partly full. Later records rewrite that block with more data added.
+- After a restart, writing continues from the next free block of the last segment, or in a new segment if the last one is full.
+- Content is flushed to disk with `fdatasync` on Linux and `NtFlushBuffersFileEx` on Windows (data-only flag, called through `golang.org/x/sys/windows`). The file name suffix selects the platform.
+
 Each WAL fragment has a 15-byte header followed by its payload:
 
 ```
@@ -202,12 +224,28 @@ All numeric fields are little-endian. A FULL fragment contains one complete seri
 - On startup the WAL is replayed in order to rebuild the memtable(s).
 - A segment is deleted only after all of its data is persisted in an SSTable.
 
+**Current state.** `Append` and `DecodeFragment` are implemented, including fragmentation, padding, the canary and moving to the next segment. Not implemented yet:
+
+- reading the log back and replaying it at startup, which needs `ReadBlock`
+- restoring the log number, which currently starts again from 1 after a restart
+- deleting old segments
+- the Linux sync function. Until it is written, the `blockmanager` and `wal` packages do not compile on Linux. There is no fallback for other platforms either
+
 ### Memtable
 
 - A common interface: add/update, logical delete (tombstone), find, and sorted iteration for flush.
 - Implementations: **hash map** and **skip list**, selected in the config. The hash map sorts keys at flush time. The skip list is already ordered.
 - The size limit is configured as a number of elements or as memory in KB.
 - `N` instances can be kept in memory: `N-1` read-only and one read-write. A flush happens when all `N` are full.
+
+**Current state.** The skip list and the basic memtable operations work:
+
+- `NewMemtable(storageKind, maxSizeKb)` selects the backend and converts the limit to bytes once. The backend is chosen in code, not in the config. `enums.StorageKind` also lists `HashMap` and `BTree`, but only `SkipList` has an implementation.
+- `structures.Storage` is the interface for backends: `Get`, `Put`, `Delete` and `Size`. `Size` is the total length of the stored keys and values in bytes.
+- `Put` is rejected once the stored size has passed the limit. After `Freeze`, both `Put` and `Delete` are rejected.
+- `Delete(key, timestamp)` is logical: it stores a serialized tombstone record under the key. `Put` stores the bytes it is given, and `Get` returns the stored bytes without checking for a tombstone.
+
+Not implemented yet: the other backends, sorted iteration, flushing to an SSTable (`Flush` is a stub), the limit by element count, and rotation across `N` memtables. There are no memtable tests yet.
 
 ### SSTable
 
@@ -258,44 +296,41 @@ The `L0` in the name reserves the level for the future LSM tree, so files will n
 
 ## Configuration
 
-All settings live in one JSON file. Any missing setting falls back to the default from the code.
+`configs.LoadConfig()` reads `config.json` from the working directory. It starts with the defaults below and overrides fields present in the JSON file. A missing or empty file uses the defaults. The file under `configs/` is currently a placeholder.
 
 ```json
 {
-  "data_dir": "data",
-  "block_size": 4096,
-  "block_cache_blocks": 256,
-  "wal_segment_blocks": 16,
-  "memtable_type": "skiplist",
-  "memtable_max_entries": 1000,
-  "memtable_max_kb": 0,
-  "memtable_count": 1,
-  "summary_sparsity": 5,
-  "bloom_false_positive_rate": 0.01,
-  "read_cache_entries": 1000,
-  "rate_limit_tokens": 100,
-  "rate_limit_interval_seconds": 60
+  "block_size_kb": 4,
+  "block_cache_size_kb": 4096,
+  "cache_size_kb": 2048,
+  "summary_sparsity": 4,
+  "wal_segment_size_in_blocks": 64,
+  "memtable_max_size_kb": 2048,
+  "memtable_instances_count": 2,
+  "token_bucket_capacity": 100,
+  "token_bucket_refill_interval_ms": 1000
 }
 ```
 
-| Key | Meaning | Allowed values |
-|---|---|---|
-| `block_size` | Block size in bytes | 4096, 8192, 16384 |
-| `block_cache_blocks` | Block cache capacity (blocks) | > 0 |
-| `wal_segment_blocks` | WAL segment size in blocks | > 0 |
-| `memtable_type` | Memtable implementation | `hashmap`, `skiplist` |
-| `memtable_max_entries` | Memtable limit by element count | > 0 |
-| `memtable_max_kb` | Memtable limit by memory. `0` = use element count | >= 0 |
-| `memtable_count` | Number of memtables `N` | >= 1 |
-| `summary_sparsity` | Every $k$-th Index entry goes to Summary | >= 1 |
-| `bloom_false_positive_rate` | Target Bloom false-positive rate $p$ | $0 < p < 1$ |
-| `read_cache_entries` | Read cache capacity (records) | > 0 |
-| `rate_limit_tokens` | Bucket size | > 0 |
-| `rate_limit_interval_seconds` | Refill interval | > 0 |
+| Key | Meaning |
+|---|---|
+| `block_size_kb` | Block size in KB |
+| `block_cache_size_kb` | Block cache capacity in KB |
+| `cache_size_kb` | Read cache capacity in KB |
+| `summary_sparsity` | Every $k$-th Index entry goes to Summary |
+| `wal_segment_size_in_blocks` | WAL segment size in blocks |
+| `memtable_max_size_kb` | Memtable size limit in KB |
+| `memtable_instances_count` | Number of memtables `N` |
+| `token_bucket_capacity` | Bucket size in tokens |
+| `token_bucket_refill_interval_ms` | Refill interval in milliseconds |
 
-The configuration is validated at startup, and invalid values stop the program with a clear message.
+The loader reports file read and JSON decoding errors. Range validation, backend selection from JSON, and a memtable limit by element count are pending.
+
+`block_size_kb` must be 4, 8 or 16. Every other setting must be at least 1, and the block cache must hold at least one block. Once validation is added, an invalid value will stop the program with a clear message. The data directory and the Bloom filter false-positive rate $p$ still need settings of their own.
 
 ## Console menu
+
+Planned menu:
 
 ```
 1) PUT
@@ -314,10 +349,14 @@ go vet ./...
 go test ./...
 ```
 
-Every package has its own `_test.go` files. Important cases:
+The existing tests cover:
 
-- record round-trip, empty value, tombstone, malformed/truncated input
-- WAL: many records over several segments, fragmented records, a damaged tail, replay after a restart
+- record: the binary layout, round trips, empty values, tombstones, and malformed or truncated input
+- WAL: fragmented records, block and segment boundaries, 4, 8 and 16 KB blocks, continuing after a restart, failed writes, and invalid or corrupted fragments
+
+Planned coverage for the remaining components includes:
+
+- WAL: a damaged tail, replay after a restart
 - block manager: cache hit on the second read, cache update on write
 - SSTable: lookup through Summary, Index and Data, missing keys, tombstones
 - engine: `PUT`, restart, `GET`, including after a flush
@@ -383,11 +422,19 @@ We use GitHub Issues to track bugs, plan upcoming features, and discuss design d
 
 ## Status
 
+Components are developed on feature branches and merged into `main` when ready. The checklist describes each component on the branch where it is newest:
+
+| Component | Newest version |
+|---|---|
+| Config, record | `main` |
+| Block manager, WAL | `feature/block_manager` |
+| Memtable | `feature/memtable` |
+
 **Grade 6**
-- [ ] Config (2.1)
-- [ ] Record
-- [ ] Block manager and block cache (1.6)
-- [ ] WAL (1.1)
+- [ ] Config (2.1) — loading and defaults work; validation and some settings are missing
+- [x] Record
+- [ ] Block manager and block cache (1.6) — block writes work; block reads and the cache are missing
+- [ ] WAL (1.1) — appending works; reading, replay and segment deletion are missing
 - [ ] Memtable, hash map (1.2)
 - [ ] SSTable: Data, Filter, Index, Summary (1.3, without 1.3.5)
 - [ ] Engine write path and read path, console menu
@@ -395,12 +442,12 @@ We use GitHub Issues to track bugs, plan upcoming features, and discuss design d
 **Grade 7**
 - [ ] Merkle tree metadata and validation (1.3.5)
 - [ ] LRU read cache (1.5)
-- [ ] Skip list memtable (1.2[DZ1])
+- [ ] Skip list memtable (1.2[DZ1]) — storage and basic operations work; sorted iteration, flushing and selection in the config are missing
 - [ ] Configurable Summary sparsity (1.3[DZ1])
 
 **Grade 8**
 - [ ] Token bucket (2.2)
-- [ ] WAL with block-sized segments, fragmentation, padding, canary, `fdatasync` (1.1[DZ1])
+- [ ] WAL with block-sized segments, fragmentation, padding, canary, `fdatasync` (1.1[DZ1]) — writing works on Windows; the Linux `fdatasync` is missing
 - [ ] `N` memtables (1.2[DZ2])
 
 ## Open design decisions
@@ -408,7 +455,6 @@ We use GitHub Issues to track bugs, plan upcoming features, and discuss design d
 These follow the course material and should be confirmed:
 
 - Exact WAL fragment header and the canary value.
-- Whether a fragmented record may cross a segment boundary.
 - Whether SSTable components stay as separate files (current choice) or become one file.
 - Hash function for the Merkle tree.
 - With `N` memtables, whether all of them are flushed together into one SSTable (current choice) or one at a time.
