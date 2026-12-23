@@ -243,9 +243,10 @@ All numeric fields are little-endian. A FULL fragment contains one complete seri
 - `NewMemtable(storageKind, maxSizeKb)` selects the backend and converts the limit to bytes once. The backend is chosen in code, not in the config. `enums.StorageKind` also lists `HashMap` and `BTree`, but only `SkipList` has an implementation.
 - `structures.Storage` is the interface for backends: `Get`, `Put`, `Delete` and `Size`. `Size` is the total length of the stored keys and values in bytes.
 - `Put` is rejected once the stored size has passed the limit. After `Freeze`, both `Put` and `Delete` are rejected.
-- `Delete(key, timestamp)` is logical: it stores a serialized tombstone record under the key. `Put` stores the bytes it is given, and `Get` returns the stored bytes without checking for a tombstone.
+- Every stored value is a serialized record, so `Put` must be given one. `Delete(key, timestamp)` is logical: it stores a tombstone record under the key.
+- `Get` has three results: the record, `ErrKeyDeleted` for a tombstone, or `ErrKeyNotFound`. A deleted key ends the search, while a missing one continues to the read cache and SSTables.
 
-Not implemented yet: the other backends, sorted iteration, flushing to an SSTable (`Flush` is a stub), the limit by element count, and rotation across `N` memtables. There are no memtable tests yet.
+Not implemented yet: the other backends, sorted iteration, flushing to an SSTable (`Flush` is a stub), the limit by element count, and rotation across `N` memtables.
 
 ### SSTable
 
@@ -353,6 +354,7 @@ The existing tests cover:
 
 - record: the binary layout, round trips, empty values, tombstones, and malformed or truncated input
 - WAL: fragmented records, block and segment boundaries, 4, 8 and 16 KB blocks, continuing after a restart, failed writes, and invalid or corrupted fragments
+- memtable: `Get` for live, deleted, rewritten and missing keys
 
 Planned coverage for the remaining components includes:
 
