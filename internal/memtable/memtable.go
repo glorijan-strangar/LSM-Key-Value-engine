@@ -12,7 +12,7 @@ import (
 
 type Memtable struct {
 	Storage  structures.Storage
-	MaxSize  uint32
+	MaxSize  uint64 // byte budget; compared directly against Storage.Size()
 	ReadOnly bool
 }
 
@@ -21,7 +21,10 @@ var (
 	ErrTableCapacityExceeded = errors.New("[MEMTABLE]: This memtable has exceeded capacity. Flush before continuing")
 )
 
-func NewMemtable(storageKind enums.StorageKind, maxSize uint32) *Memtable {
+// NewMemtable creates a memtable whose byte budget is maxSizeKb kilobytes (the
+// memtable_max_size_kb setting). The limit is converted to bytes once here so
+// it can be compared directly with the structure's byte size.
+func NewMemtable(storageKind enums.StorageKind, maxSizeKb uint32) *Memtable {
 	var storage structures.Storage
 
 	switch storageKind {
@@ -35,12 +38,12 @@ func NewMemtable(storageKind enums.StorageKind, maxSize uint32) *Memtable {
 
 	return &Memtable{
 		Storage:  storage,
-		MaxSize:  maxSize,
+		MaxSize:  uint64(maxSizeKb) * 1024, // KB -> bytes
 		ReadOnly: false,
 	}
 }
 
-func (m *Memtable) Size() uint32 {
+func (m *Memtable) Size() uint64 {
 	return m.Storage.Size()
 }
 

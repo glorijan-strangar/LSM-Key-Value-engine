@@ -30,7 +30,7 @@ const (
 type SkipList struct {
 	head       *skipListNode
 	currHeight uint8
-	size       uint32 // gives us max cap at around 4GB, nobody is making a 4GB memtable
+	size       uint64 // bytes stored: sum of key + value lengths over every entry
 }
 
 var (
@@ -53,7 +53,7 @@ func coinFlipHeads() bool {
 	return false
 }
 
-func (sl *SkipList) Size() uint32 {
+func (sl *SkipList) Size() uint64 {
 	return sl.size
 }
 
@@ -104,7 +104,6 @@ func (sl *SkipList) Get(targetKey string) ([]byte, error) {
 }
 
 func (sl *SkipList) Put(key string, val []byte) error {
-	// TODO: update size
 	// calculate number of insertions
 	insHeight := uint8(1) // 1 is the lowest because we have to add to the first row
 	for {
@@ -118,11 +117,18 @@ func (sl *SkipList) Put(key string, val []byte) error {
 	}
 
 	predecessors, found := sl.search(key)
-	// if we found an element, we can just swap out the vall and call it a day
+	// if we found an element, swap the value and adjust the stored size by the
+	// value delta (the key bytes are unchanged), so repeated updates of one key
+	// do not inflate the size
 	if found != nil {
+		sl.size -= uint64(len(found.Val))
+		sl.size += uint64(len(val))
 		found.Val = val
 		return nil
 	}
+
+	// a brand new key: account for its key and value bytes once
+	sl.size += uint64(len(key) + len(val))
 
 	var below *skipListNode
 	for level := uint8(0); level < insHeight; level++ {
@@ -156,12 +162,14 @@ func (sl *SkipList) Put(key string, val []byte) error {
 
 // NOTE: Should not be used to physically remove keys from memtable.
 func (sl *SkipList) Delete(targetKey string) error {
-	// TODO: update size
 	predecessors, found := sl.search(targetKey)
 
 	if found == nil {
 		return fmt.Errorf("%w. targetKey = %s", ErrKeyNotFound, targetKey)
 	}
+
+	// drop the stored bytes for the removed entry (key + its bottom-level value)
+	sl.size -= uint64(len(targetKey) + len(found.Val))
 
 	// rewire the predecessors
 	for _, predecessor := range predecessors {
