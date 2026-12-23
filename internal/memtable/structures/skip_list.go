@@ -1,6 +1,7 @@
 package structures
 
 import (
+	"LSM-Key-Value-engine/internal/record"
 	"fmt"
 	"math/rand"
 )
@@ -92,6 +93,15 @@ func (sl *SkipList) Get(targetKey string) ([]byte, error) {
 	_, found := sl.search(targetKey) // we dont care about predecessors for the Get function
 
 	if found != nil {
+		// every stored value is a serialized record, so the tombstone is read from it
+		rec, err := record.Deserialize(found.Val)
+		if err != nil {
+			return nil, fmt.Errorf("%w. targetKey = %s", err, targetKey)
+		}
+		if rec.Tombstone == 1 {
+			return nil, fmt.Errorf("%w. targetKey = %s", ErrKeyDeleted, targetKey)
+		}
+
 		return found.Val, nil
 	}
 
