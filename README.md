@@ -175,7 +175,7 @@ All reads and writes of files go through the block manager, never directly throu
 ### Write-ahead log (WAL)
 
 - Append-only, split into segments of a fixed size given in blocks.
-- A record larger than the free space in the current block is fragmented across blocks. Padding is applied where a block cannot be filled.
+- A record larger than the free space in the current block is fragmented across blocks. Padding is applied where a block cannot be filled. If the segment runs out of blocks, the record continues in the next segment.
 - Each record ends with a trailing canary field.
 - Content is flushed to disk with `fdatasync` (`syscall.Fdatasync` on Linux, `File.Sync()` elsewhere, selected by build tags).
 Each WAL fragment has a 15-byte header followed by its payload:
@@ -408,7 +408,6 @@ We use GitHub Issues to track bugs, plan upcoming features, and discuss design d
 These follow the course material and should be confirmed:
 
 - Exact WAL fragment header and the canary value.
-- Whether a fragmented record may cross a segment boundary.
 - Whether SSTable components stay as separate files (current choice) or become one file.
 - Hash function for the Merkle tree.
 - With `N` memtables, whether all of them are flushed together into one SSTable (current choice) or one at a time.

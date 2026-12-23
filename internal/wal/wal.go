@@ -36,14 +36,12 @@ type WAL struct {
 	blockSize           uint32 // from config
 	segmentSizeInBlocks uint16 // from config
 
-	segments []string // list of all WAL segments we have, just file names
-	csn      uint64   // current segment number
-
 	blockBossman *blockmanager.BlockManager
 	cbn          uint64 // current block number
 	blockBuf     []byte
 	blockOff     uint32 // tells us how full the block is
 
+	csn uint64 // current segment number
 	lsn uint64
 	lwm uint64 // index which tells us until where we can delete WAL
 }
@@ -64,15 +62,62 @@ var (
 	ErrInvalidFragment   = errors.New("[WAL]: Invalid fragment layout or unknown value spotted")
 	ErrInvalidAppend     = errors.New("[WAL]: Invalid append input or buffer state")
 	ErrWritingBlock      = errors.New("[WAL]: Could not write block")
+	ErrLoadingWALDir     = errors.New("[WAL]: Could not load WAL directory")
 )
 
 func getFilePath(dir string, csn uint64) string {
 	return filepath.Join(dir, fmt.Sprintf("wal_%06d.log", csn))
 }
 
+func findCsn(dir string) (uint64, error) {
+	segments, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+
+	csn := uint64(0)
+	for _, segment := range segments {
+		var num uint64
+		if _, err := fmt.Sscanf(segment.Name(), "wal_%d.log", &num); err != nil {
+			continue // not a WAL segment
+		}
+
+		if num > csn {
+			csn = num
+		}
+	}
+
+	return csn, nil
+}
+
 func NewWal(dir string, blockSize uint32, segmentSizeInBlocks uint16, blockBossman *blockmanager.BlockManager) (*WAL, error) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, fmt.Errorf("%w: dir = %s", err, dir)
+		return nil, fmt.Errorf("%w: dir = %s", ErrCreatingFile, dir)
+	}
+
+	// in case we're not starting from scratch, csn isnt 1, so we have to find the last one
+	csn, err := findCsn(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: dir = %s", ErrLoadingWALDir, dir)
+	}
+
+	cbn := uint64(0)
+	if csn == 0 {
+		csn = 1
+	} else {
+		info, err := os.Stat(getFilePath(dir, csn))
+		if err != nil {
+			return nil, fmt.Errorf("%w: dir = %s", ErrLoadingWALDir, dir)
+		}
+
+		// continue from the next free block,
+		// rounded up so that we skip a block which was cut off by a crash
+		cbn = (uint64(info.Size()) + uint64(blockSize) - 1) / uint64(blockSize)
+		if cbn >= uint64(segmentSizeInBlocks) {
+			// the last segment is full, so start a new one
+			csn++
+			cbn = 0
+		}
 	}
 
 	return &WAL{
@@ -81,11 +126,11 @@ func NewWal(dir string, blockSize uint32, segmentSizeInBlocks uint16, blockBossm
 		segmentSizeInBlocks: segmentSizeInBlocks,
 
 		blockBossman: blockBossman,
-		cbn:          0,
+		cbn:          cbn,
 		blockBuf:     make([]byte, blockSize),
 		blockOff:     0,
 
-		csn: 1, // current segment number
+		csn: csn, // current segment number
 		lsn: 0,
 		lwm: 0,
 	}, nil
@@ -129,7 +174,7 @@ func (w *WAL) Append(rec *record.Record) error {
 			if err != nil {
 				// TODO: if a block write failed, stop the application,
 				// TODO: and we will  have to restart the app and start recovery
-				return fmt.Errorf("%w: block write failed with %v", ErrWritingBlock, err)
+				return fmt.Errorf("%w: block write failed with %w", ErrWritingBlock, err)
 			}
 
 			w.blockOff = 0

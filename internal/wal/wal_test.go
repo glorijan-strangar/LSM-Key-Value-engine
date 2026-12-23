@@ -47,20 +47,27 @@ func TestNewWalReportsDirectoryError(t *testing.T) {
 	}
 }
 
-// A restart must never overwrite records that were already confirmed.
+// A restart must never overwrite records that were already confirmed. Writing
+// continues in the last segment, from its next free block.
 func TestNewWalKeepsExistingLog(t *testing.T) {
+	const blockPayload = testBlockSize - FragHeaderSize // payload that fills one block
+
 	tests := []struct {
-		name    string
-		segment uint64 // the only segment left on disk before the restart
+		name        string
+		segment     uint64 // the only segment on disk before the restart
+		payloadSize int    // size of the record written before the restart
+		wantSegment string
+		wantBlock   int
 	}{
-		{name: "first segment", segment: 1},
-		{name: "older segments already deleted", segment: 5},
+		{name: "last segment has a free block", segment: 1, payloadSize: 50, wantSegment: "wal_000001.log", wantBlock: 1},
+		{name: "last segment is full", segment: 1, payloadSize: 2 * blockPayload, wantSegment: "wal_000002.log", wantBlock: 0},
+		{name: "older segments already deleted", segment: 5, payloadSize: 50, wantSegment: "wal_000005.log", wantBlock: 1},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := newTestDir(t)
-			before := &record.Record{Timestamp: 1, Key: "before", Value: []byte("a")}
+			before := recordWithPayloadSize(1, tt.payloadSize)
 			after := &record.Record{Timestamp: 2, Key: "after", Value: []byte("b")}
 
 			w := newTestWal(t, dir, testBlockSizeKb, 2)
@@ -70,7 +77,13 @@ func TestNewWalKeepsExistingLog(t *testing.T) {
 			restarted := newTestWal(t, dir, testBlockSizeKb, 2)
 			mustAppend(t, restarted, after)
 
-			assertRecords(t, readRecords(t, readFragments(t, restarted)), before, after)
+			fragments := readFragments(t, restarted)
+			assertRecords(t, readRecords(t, fragments), before, after)
+			last := fragments[len(fragments)-1]
+			if last.segment != tt.wantSegment || last.block != tt.wantBlock {
+				t.Errorf("record after the restart is in %s block %d, want %s block %d",
+					last.segment, last.block, tt.wantSegment, tt.wantBlock)
+			}
 		})
 	}
 }
