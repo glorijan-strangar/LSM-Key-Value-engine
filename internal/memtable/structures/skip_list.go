@@ -54,7 +54,7 @@ func (sl *SkipList) Size() uint64 {
 }
 
 // search returns the predecessor of key at every active level and the matching
-// bottom-level node if present. predecessors[0] belongs to the bottom level
+// bottom level node if present. predecessors[0] belongs to the bottom level
 // the last entry belongs to the top level. each level must start with a head
 // and sl.head must point to the top-left node
 func (sl *SkipList) search(key string) (predecessors []*skipListNode, found *skipListNode) {
@@ -68,20 +68,20 @@ func (sl *SkipList) search(key string) (predecessors []*skipListNode, found *ski
 	// iterate in reverse order, so predecessors are stored bottom to top
 	// eg. predecessors[0] is the bottom level...
 	for level := int(sl.currHeight) - 1; level >= 0; level-- {
-		// Stop BEFORE an equal key, this way we record the insert position even
+		// stop BEFORE an equal key, this way we record the insert position even
 		// when the key is absent
 		for currNode.RightPtr != nil && currNode.RightPtr.Key < key {
 			currNode = currNode.RightPtr
 		}
 
-		// save this levels predecessor before descending. set needs these
+		// save this levels predecessor before descending, set needs these
 		// nodes because the right/down links cannot take it back up later
 		predecessors[level] = currNode
 		currNode = currNode.DownPtr
 	}
 
 	// vals exist only at the bottom, so finish the traversal even if an
-	// upper-level copy of the key was encountered.
+	// upper level copy of the key was encountered.
 	candidate := predecessors[0].RightPtr
 	if candidate != nil && candidate.Key == key {
 		found = candidate
