@@ -41,7 +41,7 @@ func TestRemoveOnlyNode(t *testing.T) {
 	}
 	assertOrder(t, l)
 
-	l.AddNewest(newNode("b", 0))
+	l.AddNewest(NewNode("b", 0))
 	assertOrder(t, l, "b")
 }
 
@@ -86,10 +86,10 @@ func TestEmptyListReportsError(t *testing.T) {
 	if _, err := l.PeekOldest(); !errors.Is(err, ErrEmptyList) {
 		t.Errorf("PeekOldest() error = %v, want ErrEmptyList", err)
 	}
-	if err := l.Remove(newNode("a", 0)); !errors.Is(err, ErrEmptyList) {
+	if err := l.Remove(NewNode("a", 0)); !errors.Is(err, ErrEmptyList) {
 		t.Errorf("Remove() error = %v, want ErrEmptyList", err)
 	}
-	if err := l.MoveToNewest(newNode("a", 0)); !errors.Is(err, ErrEmptyList) {
+	if err := l.MoveToNewest(NewNode("a", 0)); !errors.Is(err, ErrEmptyList) {
 		t.Errorf("MoveToNewest() error = %v, want ErrEmptyList", err)
 	}
 }
@@ -100,7 +100,7 @@ func TestListFollowsLectureExample(t *testing.T) {
 	l, nodes := newTestList("1", "2", "3", "4")
 
 	evictOldest(t, l, "1")
-	l.AddNewest(newNode("5", 0))
+	l.AddNewest(NewNode("5", 0))
 	assertOrder(t, l, "5", "4", "3", "2")
 
 	if err := l.MoveToNewest(nodes["2"]); err != nil {
@@ -109,7 +109,7 @@ func TestListFollowsLectureExample(t *testing.T) {
 	assertOrder(t, l, "2", "5", "4", "3")
 
 	evictOldest(t, l, "3")
-	l.AddNewest(newNode("6", 0))
+	l.AddNewest(NewNode("6", 0))
 	assertOrder(t, l, "6", "2", "5", "4")
 }
 
@@ -118,7 +118,7 @@ func newTestList(keys ...string) (*LRUList[string, int], map[string]*Node[string
 	l := NewLRUList[string, int]()
 	nodes := make(map[string]*Node[string, int])
 	for i, key := range keys {
-		nodes[key] = newNode(key, i)
+		nodes[key] = NewNode(key, i)
 		l.AddNewest(nodes[key])
 	}
 	return l, nodes

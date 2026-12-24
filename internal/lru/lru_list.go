@@ -12,7 +12,7 @@ type Node[K comparable, V any] struct {
 	next *Node[K, V]
 }
 
-func newNode[K comparable, V any](key K, val V) *Node[K, V] {
+func NewNode[K comparable, V any](key K, val V) *Node[K, V] {
 	return &Node[K, V]{
 		key: key,
 		val: val,
