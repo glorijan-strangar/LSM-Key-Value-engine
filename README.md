@@ -26,7 +26,7 @@ These are the planned engine features. See [Status](#status) for implementation 
 
 - `PUT(key, value)`, `GET(key)`, `DELETE(key)` backed by a real write path and read path
 - Segmented, block-based write-ahead log with CRC checks, fragmentation of large records, padding, trailing canary and `fdatasync`
-- Memtable with pluggable implementation (hash map or skip list), optionally split into `N` instances
+- Memtable with pluggable implementation (hash map, skip list or B-tree), optionally split into `N` instances
 - SSTables made of Data, Filter (Bloom), Index, Summary (configurable sparsity) and Metadata (Merkle tree)
 - Merkle-tree validation of any SSTable, started by the user
 - LRU read cache and LRU block cache
@@ -75,7 +75,8 @@ LSM-Key-Value-engine/
 │   ├── config.go                # JSON loading
 │   ├── defaults.go              # default values
 │   └── config.json              # configuration file placeholder
-├── docs/                        # diagrams, design notes
+├── docs/                        # diagrams, design notes (planned)
+├── summaries/                   # one design document per component, based on the specification and lectures
 ├── data/                        # runtime data (gitignored)
 ├── go.mod
 └── README.md
@@ -189,13 +190,34 @@ All reads and writes of files go through the block manager, never directly throu
 
 - `NewBlockManager(blockSizeKb, blockCacheSizeKb)` converts the KB settings once, to a block size in bytes and a cache capacity in whole blocks ($4096 / 4 = 1024$ with the defaults).
 - `WriteBlock(path, blockNumber, data)` accepts exactly one block and rejects any other size. It creates the file if needed, writes at byte offset $\text{blockNumber} \cdot \text{blockSize}$, and syncs the file before returning. One file is kept open at a time.
-- `ReadBlock` is a stub. The block cache, its LRU eviction and the byte-stream wrapper are not implemented.
+- `ReadBlock` is a stub. The byte-stream wrapper is not implemented, and the finished [LRU cache](#lru-cache) is not connected as the block cache yet.
+
+### LRU cache
+
+One generic implementation, `lru.LRU[K, V]`, for both the block cache and the read cache. It combines two structures, so lookup, insert and eviction are all $O(1)$:
+
+- a hash map from the key to a list node
+- a doubly linked list that keeps the order of use, with a dummy node at each end
+
+| | Key | Value | Capacity in |
+|---|---|---|---|
+| Block cache | path and block number | block bytes | blocks |
+| Read cache | record key | record | bytes |
+
+- `NewLRU(capacity, sizeOf)` takes the capacity in any unit. The `sizeOf` function says how many units one entry takes: always 1 for a block, the size in bytes for a record.
+- `Get(key)` returns the value and makes the entry the newest. A miss returns `ErrElementNotFound`.
+- `Put(key, value)` adds an entry or replaces an existing one, then evicts the oldest entries while the capacity is exceeded.
+- `Remove(key)` removes one entry.
+
+The cache stores the value it is given without copying it, so the caller must copy data that is reused, such as block buffers. It is not safe for concurrent use on its own.
+
+**Current state.** Implemented and tested. Neither cache uses it yet.
 
 ### Write-ahead log (WAL)
 
 - Append-only, split into segments of a fixed size given in blocks.
 - A record larger than the free space in the current block is fragmented across blocks. Padding is applied where a block cannot be filled. If the segment runs out of blocks, the record continues in the next segment.
-- Each record ends with a trailing canary field.
+- Each record ends with a trailing 4-byte canary, `0xDEADBEEF`.
 - `Append` writes and syncs the current block before it returns, even when the block is only partly full. Later records rewrite that block with more data added.
 - After a restart, writing continues from the next free block of the last segment, or in a new segment if the last one is full.
 - Content is flushed to disk with `fdatasync` on Linux and `NtFlushBuffersFileEx` on Windows (data-only flag, called through `golang.org/x/sys/windows`). The file name suffix selects the platform.
@@ -234,7 +256,7 @@ All numeric fields are little-endian. A FULL fragment contains one complete seri
 ### Memtable
 
 - A common interface: add/update, logical delete (tombstone), find, and sorted iteration for flush.
-- Implementations: **hash map** and **skip list**, selected in the config. The hash map sorts keys at flush time. The skip list is already ordered.
+- Implementations: **hash map**, **skip list** and **B-tree**, selected in the config. The hash map sorts keys at flush time. The other two are already ordered.
 - The size limit is configured as a number of elements or as memory in KB.
 - `N` instances can be kept in memory: `N-1` read-only and one read-write. A flush happens when all `N` are full.
 
@@ -270,7 +292,7 @@ $$m = -\frac{n \ln p}{(\ln 2)^2}, \qquad k = \frac{m}{n}\ln 2 .$$
 
 ### Read cache
 
-LRU cache of `key -> record` with a configurable maximum size. It sits between the memtables and the SSTables and is updated on every `PUT` and `DELETE`.
+[LRU cache](#lru-cache) of `key -> record` with a configurable maximum size in KB. It sits between the memtables and the SSTables. It is filled by reads that find a record in an SSTable. Every `PUT` and `DELETE` updates or removes the cached entry, otherwise an outdated value would be returned once the memtable is flushed.
 
 ### Rate limiting
 
@@ -354,7 +376,9 @@ The existing tests cover:
 
 - record: the binary layout, round trips, empty values, tombstones, and malformed or truncated input
 - WAL: fragmented records, block and segment boundaries, 4, 8 and 16 KB blocks, continuing after a restart, failed writes, and invalid or corrupted fragments
-- memtable: `Get` for live, deleted, rewritten and missing keys
+- block manager: reading and rewriting blocks, end of file, cut-off blocks, missing files, switching between files, and wrong block sizes. Most of these fail until `ReadBlock` is written
+- LRU: the order of use, eviction by entry count and by bytes, replacing and removing entries, and random operations compared with a simple model
+- memtable: `Get` for live, deleted, rewritten and missing keys, and for a stored value that is not a valid record
 
 Planned coverage for the remaining components includes:
 
@@ -399,7 +423,7 @@ git commit -m "feat(merkle): implement tree generation for sstable metadata"
 git commit -m "fix(engine): resolve get path race condition on memtable flush"
 ~~~~
 
-### 4. Issue tracking & management
+### 3. Issue tracking & management
 We use GitHub Issues to track bugs, plan upcoming features, and discuss design decisions. Keeping issues organized helps track progress across components.
 
 * **When to open an issue:**
@@ -430,12 +454,13 @@ Components are developed on feature branches and merged into `main` when ready. 
 |---|---|
 | Config, record | `main` |
 | Block manager, WAL | `feature/block_manager` |
+| LRU cache | `feature/lru`, which also contains the block manager and WAL |
 | Memtable | `feature/memtable` |
 
 **Grade 6**
 - [ ] Config (2.1) — loading and defaults work; validation and some settings are missing
 - [x] Record
-- [ ] Block manager and block cache (1.6) — block writes work; block reads and the cache are missing
+- [ ] Block manager and block cache (1.6) — block writes and the LRU work; block reads are missing and the cache is not connected
 - [ ] WAL (1.1) — appending works; reading, replay and segment deletion are missing
 - [ ] Memtable, hash map (1.2)
 - [ ] SSTable: Data, Filter, Index, Summary (1.3, without 1.3.5)
@@ -443,8 +468,8 @@ Components are developed on feature branches and merged into `main` when ready. 
 
 **Grade 7**
 - [ ] Merkle tree metadata and validation (1.3.5)
-- [ ] LRU read cache (1.5)
-- [ ] Skip list memtable (1.2[DZ1]) — storage and basic operations work; sorted iteration, flushing and selection in the config are missing
+- [ ] LRU read cache (1.5) — the shared LRU works; the engine that will use it is missing
+- [ ] Hash map, skip list and B-tree memtable, selected by the user (1.2[DZ1]) — the skip list's basic operations work; sorted iteration, the B-tree and selection in the config are missing
 - [ ] Configurable Summary sparsity (1.3[DZ1])
 
 **Grade 8**
@@ -456,8 +481,8 @@ Components are developed on feature branches and merged into `main` when ready. 
 
 These follow the course material and should be confirmed:
 
-- Exact WAL fragment header and the canary value.
 - Whether SSTable components stay as separate files (current choice) or become one file.
+- Whether all three memtable backends are required. The specification names a hash map, a skip list and a B-tree, so all three are planned until the teaching assistant confirms otherwise.
 - Hash function for the Merkle tree.
 - With `N` memtables, whether all of them are flushed together into one SSTable (current choice) or one at a time.
 
