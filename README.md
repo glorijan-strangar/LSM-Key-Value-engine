@@ -61,7 +61,7 @@ LSM-Key-Value-engine/
 │   ├── blockmanager/            # block read/write by (path, block number) + block cache
 │   ├── wal/                     # segmented write-ahead log, recovery
 │   │   └── syncing/             # Fdatasync(file), one source file per platform
-│   │       ├── sync_linux.go    #   fdatasync (not written yet)
+│   │       ├── sync_linux.go    #   fdatasync
 │   │       └── sync_windows.go  #   NtFlushBuffersFileEx
 │   ├── memtable/                # Memtable operations and storage selection
 │   │   └── structures/          # Storage interface and skip_list.go
@@ -220,7 +220,7 @@ The cache stores the value it is given without copying it, so the caller must co
 - Each record ends with a trailing 4-byte canary, `0xDEADBEEF`.
 - `Append` writes and syncs the current block before it returns, even when the block is only partly full. Later records rewrite that block with more data added.
 - After a restart, writing continues from the next free block of the last segment, or in a new segment if the last one is full.
-- Content is flushed to disk with `fdatasync` on Linux and `NtFlushBuffersFileEx` on Windows (data-only flag, called through `golang.org/x/sys/windows`). The file name suffix selects the platform.
+- Content is flushed to disk with `fdatasync` on Linux (called through the standard `syscall` package) and `NtFlushBuffersFileEx` on Windows (data-only flag, called through `golang.org/x/sys/windows`). The file name suffix selects the platform.
 
 Each WAL fragment has a 15-byte header followed by its payload:
 
@@ -251,7 +251,7 @@ All numeric fields are little-endian. A FULL fragment contains one complete seri
 - reading the log back and replaying it at startup, which needs `ReadBlock`
 - restoring the log number, which currently starts again from 1 after a restart
 - deleting old segments
-- the Linux sync function. Until it is written, the `blockmanager` and `wal` packages do not compile on Linux. There is no fallback for other platforms either
+- a sync function for platforms other than Linux and Windows. The `blockmanager` and `wal` packages do not compile there
 
 ### Memtable
 
@@ -453,8 +453,7 @@ Components are developed on feature branches and merged into `main` when ready. 
 | Component | Newest version |
 |---|---|
 | Config, record | `main` |
-| Block manager, WAL | `feature/block_manager` |
-| LRU cache | `feature/lru`, which also contains the block manager and WAL |
+| Block manager, WAL, LRU cache | `feature/lru` |
 | Memtable | `feature/memtable` |
 
 **Grade 6**
@@ -474,7 +473,7 @@ Components are developed on feature branches and merged into `main` when ready. 
 
 **Grade 8**
 - [ ] Token bucket (2.2)
-- [ ] WAL with block-sized segments, fragmentation, padding, canary, `fdatasync` (1.1[DZ1]) — writing works on Windows; the Linux `fdatasync` is missing
+- [ ] WAL with block-sized segments, fragmentation, padding, canary, `fdatasync` (1.1[DZ1]) — writing works on Linux and Windows; reading the log back is missing
 - [ ] `N` memtables (1.2[DZ2])
 
 ## Open design decisions
