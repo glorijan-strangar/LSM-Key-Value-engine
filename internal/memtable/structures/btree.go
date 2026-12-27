@@ -127,3 +127,23 @@ func (n *node) splitChild(i int) {
 func (bt *BTree) Delete(key string) error {
 	return ErrPhysicalDelete
 }
+
+func (bt *BTree) Sorted() [][]byte {
+	return bt.root.collect(nil)
+}
+
+func (n *node) collect(result [][]byte) [][]byte {
+	for i, e := range n.entries {
+		if len(n.children) > 0 {
+			result = n.children[i].collect(result)
+		}
+		result = append(result, e.val)
+	}
+
+	if len(n.children) > 0 {
+		last := len(n.children) - 1
+		result = n.children[last].collect(result)
+	}
+
+	return result
+}

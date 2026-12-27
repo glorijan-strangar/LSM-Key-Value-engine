@@ -77,3 +77,29 @@ func TestBTreeSplit(t *testing.T) {
 		}
 	}
 }
+
+func TestBTreeSorted(t *testing.T) {
+	bt := NewBTree(4)
+	for i := 0; i < 1000; i++ {
+		key := fmt.Sprintf("k%04d", i*7%1000)
+		r := record.Record{Key: key, Value: []byte("ana")}
+		if err := bt.Put(key, r.Serialize()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sorted := bt.Sorted()
+	if len(sorted) != 1000 {
+		t.Fatalf("dobio %d zapisa, treba 1000", len(sorted))
+	}
+
+	for i, val := range sorted {
+		r, err := record.Deserialize(val)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("k%04d", i); r.Key != want {
+			t.Fatalf("mesto %d: dobio %s, treba %s", i, r.Key, want)
+		}
+	}
+}
