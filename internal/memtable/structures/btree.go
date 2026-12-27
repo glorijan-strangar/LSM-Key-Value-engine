@@ -1,6 +1,9 @@
 package structures
 
-import "LSM-Key-Value-engine/internal/record"
+import (
+	"LSM-Key-Value-engine/internal/record"
+	"slices"
+)
 
 type entry struct {
 	key string
@@ -38,32 +41,82 @@ func (n *node) find(key string) (int, bool) {
 	return i, found
 }
 
-
-func readValue(val []byte) ([]byte, error){
+func readValue(val []byte) ([]byte, error) {
 	rec, err := record.Deserialize(val)
-	if err != nil{
+	if err != nil {
 		return nil, err
 	}
 
-
-	if rec.Tombstone == 1{
+	if rec.Tombstone == 1 {
 		return nil, ErrKeyDeleted
 	}
 
 	return val, nil
 }
 
-func (bt *BTree) Get(key string) ([]byte, error){
+func (bt *BTree) Get(key string) ([]byte, error) {
 	current := bt.root
 
-	for{
+	for {
 		i, found := current.find(key)
-		if found{
+		if found {
 			return readValue(current.entries[i].val)
 		}
-		if len(current.children) == 0{
+		if len(current.children) == 0 {
 			return nil, ErrKeyNotFound
 		}
 		current = current.children[i]
 	}
+}
+
+func (bt *BTree) Put(key string, value []byte) error {
+	bt.insert(bt.root, key, value)
+
+	if len(bt.root.entries) == bt.order {
+		oldRoot := bt.root
+		bt.root = &node{children: []*node{oldRoot}}
+		bt.root.splitChild(0)
+	}
+	return nil
+}
+
+func (bt *BTree) insert(n *node, key string, val []byte) {
+	i, found := n.find(key)
+
+	if found {
+		bt.size -= uint64(len(n.entries[i].val))
+		bt.size += uint64(len(val))
+		n.entries[i].val = val
+		return
+	}
+
+	if len(n.children) == 0 {
+		n.entries = slices.Insert(n.entries, i, entry{key: key, val: val})
+		bt.size += uint64(len(key) + len(val))
+		return
+	}
+
+	bt.insert(n.children[i], key, val)
+
+	if len(n.children[i].entries) == bt.order {
+		n.splitChild(i)
+	}
+}
+
+func (n *node) splitChild(i int) {
+	left := n.children[i]
+	mid := len(left.entries) / 2
+	middle := left.entries[mid]
+
+	right := &node{}
+	right.entries = slices.Clone(left.entries[mid+1:])
+	left.entries = left.entries[:mid]
+
+	if len(left.children) > 0 {
+		right.children = slices.Clone(left.children[mid+1:])
+		left.children = left.children[:mid+1]
+	}
+
+	n.entries = slices.Insert(n.entries, i, middle)
+	n.children = slices.Insert(n.children, i+1, right)
 }
