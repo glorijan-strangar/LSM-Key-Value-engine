@@ -64,7 +64,7 @@ LSM-Key-Value-engine/
 │   │       ├── sync_linux.go    #   fdatasync (not written yet)
 │   │       └── sync_windows.go  #   NtFlushBuffersFileEx
 │   ├── memtable/                # Memtable operations and storage selection
-│   │   └── structures/          # Storage interface and skip_list.go
+│   │   └── structures/          # Storage interface, skip_list.go and btree.go
 │   ├── bloom/                   # Bloom filter
 │   ├── merkle/                  # Merkle tree build + validation
 │   ├── sstable/                 # writer, reader, data, index, summary, filter, metadata
@@ -260,15 +260,18 @@ All numeric fields are little-endian. A FULL fragment contains one complete seri
 - The size limit is configured as a number of elements or as memory in KB.
 - `N` instances can be kept in memory: `N-1` read-only and one read-write. A flush happens when all `N` are full.
 
-**Current state.** The skip list and the basic memtable operations work:
+**Current state.** The skip list, the B-tree and the basic memtable operations work:
 
-- `NewMemtable(storageKind, maxSizeKb)` selects the backend and converts the limit to bytes once. The backend is chosen in code, not in the config. `enums.StorageKind` also lists `HashMap` and `BTree`, but only `SkipList` has an implementation.
+- `NewMemtable(storageKind, maxSizeKb)` selects the backend and converts the limit to bytes once. The backend is chosen in code, not in the config. `SkipList` and `BTree` are implemented. `enums.StorageKind` also lists `HashMap`, which has no implementation yet.
 - `structures.Storage` is the interface for backends: `Get`, `Put`, `Delete` and `Size`. `Size` is the total length of the stored keys and values in bytes.
+- The B-tree keeps at most `order` children and `order - 1` keys per node. The order is the `btreeOrder` constant in `memtable.go`, currently 4. `Put` inserts into a leaf. A node that gets one key too many is split in two and its middle key moves up to the parent. The tree grows only when the root is split, so all leaves stay at the same depth.
+- `(*BTree).Sorted()` returns every serialized record in ascending key order, tombstones included. It is not part of `Storage` yet, because the skip list does not have it.
+- `(*BTree).Delete` always returns `ErrPhysicalDelete`. The memtable never removes a key physically, so it does not call this method.
 - `Put` is rejected once the stored size has passed the limit. After `Freeze`, both `Put` and `Delete` are rejected.
 - Every stored value is a serialized record, so `Put` must be given one. `Delete(key, timestamp)` is logical: it stores a tombstone record under the key.
 - `Get` has three results: the record, `ErrKeyDeleted` for a tombstone, or `ErrKeyNotFound`. A deleted key ends the search, while a missing one continues to the read cache and SSTables.
 
-Not implemented yet: the other backends, sorted iteration, flushing to an SSTable (`Flush` is a stub), the limit by element count, and rotation across `N` memtables.
+Not implemented yet: the hash map, sorted iteration for the skip list and in the `Storage` interface, flushing to an SSTable (`Flush` is a stub), the limit by element count, and rotation across `N` memtables.
 
 ### SSTable
 
@@ -378,7 +381,8 @@ The existing tests cover:
 - WAL: fragmented records, block and segment boundaries, 4, 8 and 16 KB blocks, continuing after a restart, failed writes, and invalid or corrupted fragments
 - block manager: reading and rewriting blocks, end of file, cut-off blocks, missing files, switching between files, and wrong block sizes. Most of these fail until `ReadBlock` is written
 - LRU: the order of use, eviction by entry count and by bytes, replacing and removing entries, and random operations compared with a simple model
-- memtable: `Get` for live, deleted, rewritten and missing keys, and for a stored value that is not a valid record
+- memtable: `Get` for live, deleted, rewritten and missing keys, and for a stored value that is not a valid record. With the B-tree: `Get` for live, deleted and missing keys
+- B-tree: lookup across nodes, insert order, size after an update, node splitting with 1000 keys, and sorted output
 
 Planned coverage for the remaining components includes:
 
@@ -469,7 +473,7 @@ Components are developed on feature branches and merged into `main` when ready. 
 **Grade 7**
 - [ ] Merkle tree metadata and validation (1.3.5)
 - [ ] LRU read cache (1.5) — the shared LRU works; the engine that will use it is missing
-- [ ] Hash map, skip list and B-tree memtable, selected by the user (1.2[DZ1]) — the skip list's basic operations work; sorted iteration, the B-tree and selection in the config are missing
+- [ ] Hash map, skip list and B-tree memtable, selected by the user (1.2[DZ1]) — the basic operations of the skip list and the B-tree work, and the B-tree has sorted iteration; the hash map, sorted iteration for the skip list and selection in the config are missing
 - [ ] Configurable Summary sparsity (1.3[DZ1])
 
 **Grade 8**
