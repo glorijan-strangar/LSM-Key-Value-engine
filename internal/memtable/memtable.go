@@ -9,6 +9,8 @@ import (
 	"log"
 )
 
+const btreeOrder = 4
+
 type Memtable struct {
 	Storage  structures.Storage
 	MaxSize  uint64 // byte budget; compared directly against Storage.Size()
@@ -30,7 +32,7 @@ func NewMemtable(storageKind enums.StorageKind, maxSizeKb uint32) *Memtable {
 	case enums.HashMap:
 		// TODO: implement
 	case enums.BTree:
-		// TODO: implement
+		storage = structures.NewBTree(btreeOrder)
 	default:
 		storage = structures.NewSkipList()
 	}
