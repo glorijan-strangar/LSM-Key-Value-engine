@@ -2,8 +2,11 @@ package structures
 
 import (
 	"LSM-Key-Value-engine/internal/record"
+	"errors"
 	"slices"
 )
+
+var ErrPhysicalDelete = errors.New("[BTREE]: Physical delete is not supported, put a tombstone instead")
 
 type entry struct {
 	key string
@@ -119,4 +122,8 @@ func (n *node) splitChild(i int) {
 
 	n.entries = slices.Insert(n.entries, i, middle)
 	n.children = slices.Insert(n.children, i+1, right)
+}
+
+func (bt *BTree) Delete(key string) error {
+	return ErrPhysicalDelete
 }
