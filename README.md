@@ -288,6 +288,15 @@ An SSTable is a directory of files:
 
 $$m = -\frac{n \ln p}{(\ln 2)^2}, \qquad k = \frac{m}{n}\ln 2 .$$
 
+**Current state.** Only the Bloom filter is written, in its own `bloom` package:
+
+- `New(expectedKeys, falsePositiveRate)` creates an empty filter. $m$ is rounded up and $k$ is rounded to the nearest whole number, but is at least 1. For 1000 keys and a rate of 0.01, the filter has 9586 bits and 7 hash functions.
+- `Add(key)` sets $k$ bits. `MayContain(key)` returns `false` only when the key was certainly not added. `true` means that it may have been added, so the Index still has to be checked.
+- Each bit position is the first 8 bytes of the MD5 of the key followed by a 4-byte seed, modulo $m$. The seeds are always 0 to $k - 1$, so they are not stored.
+- `Serialize` returns $m$ (8 bytes), $k$ (4 bytes) and the bits, 8 in each byte. The numbers are little-endian. `Deserialize` ignores everything after the bits, because files are padded to whole blocks, and returns `ErrInvalidData` for data that is cut off.
+
+Not implemented yet: Data, Index, Summary and Metadata, and filling the filter during a flush. Deleted keys must be added to the filter too, otherwise the search would skip their tombstones.
+
 **Merkle validation.** The user selects an SSTable. The engine rebuilds the tree from the current Data file and compares it with the stored one, reporting whether and where the data was changed.
 
 ### Read cache
@@ -376,6 +385,7 @@ The existing tests cover:
 
 - record: the binary layout, round trips, empty values, tombstones, and malformed or truncated input
 - WAL: fragmented records, block and segment boundaries, 4, 8 and 16 KB blocks, continuing after a restart, failed writes, and invalid or corrupted fragments
+- Bloom filter: added keys are always found, the measured false-positive rate, the same answers after saving and loading, and invalid input
 - block manager: reading and rewriting blocks, end of file, cut-off blocks, missing files, switching between files, and wrong block sizes. Most of these fail until `ReadBlock` is written
 - LRU: the order of use, eviction by entry count and by bytes, replacing and removing entries, and random operations compared with a simple model
 - memtable: `Get` for live, deleted, rewritten and missing keys, and for a stored value that is not a valid record
@@ -456,6 +466,7 @@ Components are developed on feature branches and merged into `main` when ready. 
 | Block manager, WAL | `feature/block_manager` |
 | LRU cache | `feature/lru`, which also contains the block manager and WAL |
 | Memtable | `feature/memtable` |
+| Bloom filter | `feature/bloom-filter` |
 
 **Grade 6**
 - [ ] Config (2.1) — loading and defaults work; validation and some settings are missing
@@ -463,7 +474,7 @@ Components are developed on feature branches and merged into `main` when ready. 
 - [ ] Block manager and block cache (1.6) — block writes and the LRU work; block reads are missing and the cache is not connected
 - [ ] WAL (1.1) — appending works; reading, replay and segment deletion are missing
 - [ ] Memtable, hash map (1.2)
-- [ ] SSTable: Data, Filter, Index, Summary (1.3, without 1.3.5)
+- [ ] SSTable: Data, Filter, Index, Summary (1.3, without 1.3.5) — the Bloom filter works; Data, Index and Summary are missing, and nothing uses the filter yet
 - [ ] Engine write path and read path, console menu
 
 **Grade 7**
